@@ -1,0 +1,158 @@
+@router.get("/documents/{blob_filename}/preview")
+async def preview_generated_document(
+    blob_filename: str,
+    current_user: CurrUser = Depends(get_current_user),
+    blob_service: BlobService = Depends(get_blob_service),
+    chat_repo: ChatRepository = Depends(get_chat_repository),
+):
+    from fastapi.responses import PlainTextResponse
+    import io, httpx
+
+    # Ownership check
+    is_owner = await chat_repo.is_generated_document_owned_by_user(
+        blob_filename, current_user.id, blob_service
+    )
+    if not is_owner:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not authorized to preview this document.",
+        )
+
+    try:
+        result = await blob_service.get_blob_sas_url(blob_filename, expiry_minutes=5)
+        sas_url: str = result["url"]
+
+        async with httpx.AsyncClient(timeout=15) as client:
+            r = await client.get(sas_url)
+            r.raise_for_status()
+            blob_bytes = r.content
+
+        ext = blob_filename.rsplit(".", 1)[-1].lower() if "." in blob_filename else ""
+        text = ""
+
+        if ext == "docx":
+            try:
+                from docx import Document as DocxDocument
+                from docx.oxml.ns import qn
+
+                doc = DocxDocument(io.BytesIO(blob_bytes))
+                lines = []
+                for para in doc.paragraphs:
+                    t = para.text.strip()
+                    if not t:
+                        lines.append("")
+                        continue
+                    style = (para.style.name or "").lower()
+                    if "heading 1" in style:
+                        lines.append(f"# {t}")
+                    elif "heading 2" in style:
+                        lines.append(f"## {t}")
+                    elif "heading 3" in style:
+                        lines.append(f"### {t}")
+                    elif "heading 4" in style or "heading 5" in style:
+                        lines.append(f"#### {t}")
+                    elif "list bullet" in style:
+                        lines.append(f"- {t}")
+                    elif "list number" in style:
+                        lines.append(f"1. {t}")
+                    elif "title" in style:
+                        lines.append(f"# {t}")
+                    else:
+                        lines.append(t)
+                text = "\n".join(lines)
+            except Exception as ex:
+                logger.exception(f"[documents/preview] docx failed for {blob_filename}: {ex}")
+                text = ""
+
+        elif ext in ("xlsx", "xls"):
+            try:
+                import json as _json_mod
+                from backend.infrastructure.document_generator.xls_template import is_macro_workbook
+
+                # A macro-enabled workbook (e.g. the Smart Base risk register) cannot be shown faithfully as a grid:
+                # the chat offers it as a download card only.
+                if is_macro_workbook(blob_bytes):
+                    return PlainTextResponse(
+                        content=_json_mod.dumps({"__type__": "download_only"}),
+                        media_type="application/json"
+                    )
+                sheets = []
+                loaded = False
+                if ext == "xls":
+                    try:
+                        import xlrd
+                        wb = xlrd.open_workbook(file_contents=blob_bytes)
+                        for ws in wb.sheets():
+                            if ws.visibility:   # hidden sheets (e.g. a template's dropdown lists) are not shown, as in Excel
+                                continue
+                            rows_data = []
+                            for row_idx in range(ws.nrows):
+                                row = ws.row_values(row_idx)
+                                rows_data.append([str(c) if c is not None else "" for c in row])
+                            sheets.append({"name": ws.name, "rows": rows_data})
+                        loaded = True
+                    except Exception:
+                        pass
+                if not loaded:
+                    from openpyxl import load_workbook
+                    wb = load_workbook(io.BytesIO(blob_bytes), data_only=True, read_only=False)
+                    for ws in wb.worksheets:
+                        if ws.sheet_state != "visible":   # hidden sheets are not shown, as in Excel
+                            continue
+                        rows_data = []
+                        for row in ws.iter_rows(values_only=True):
+                            rows_data.append([str(c) if c is not None else "" for c in row])
+                        sheets.append({"name": ws.title, "rows": rows_data})
+                    wb.close()
+                # Return JSON so frontend can render a proper grid
+                return PlainTextResponse(
+                    content=_json_mod.dumps({"__type__": "xlsx", "sheets": sheets}),
+                    media_type="application/json"
+                )
+            except Exception as ex:
+                logger.exception(f"[documents/preview] Excel preview failed for {blob_filename}: {ex}")
+                text = ""
+
+        elif ext == "pptx":
+            try:
+                from pptx import Presentation
+                import json as _json_mod
+                prs = Presentation(io.BytesIO(blob_bytes))
+                slides_data = []
+                for i, slide in enumerate(prs.slides, 1):
+                    slide_title = f"Slide {i}"
+                    bullets = []
+                    for shape in slide.shapes:
+                        if not hasattr(shape, "text") or not shape.text.strip():
+                            continue
+                        ph_type = None
+                        if hasattr(shape, "placeholder_format") and shape.placeholder_format:
+                            ph_type = shape.placeholder_format.type
+                        if ph_type in (1, 13, 15) or (shape.name and "title" in shape.name.lower()):
+                            slide_title = shape.text.strip()
+                        elif shape.has_text_frame:
+                            for para in shape.text_frame.paragraphs:
+                                t = para.text.strip()
+                                if t:
+                                    bullets.append({"text": t, "level": para.level or 0})
+                    slides_data.append({"title": slide_title, "bullets": bullets})
+                # Return JSON so frontend can render proper slide cards
+                return PlainTextResponse(
+                    content=_json_mod.dumps({"__type__": "pptx", "slides": slides_data}),
+                    media_type="application/json"
+                )
+            except Exception as ex:
+                logger.exception(f"[documents/preview] pptx failed for {blob_filename}: {ex}")
+                text = ""
+
+        if not text:
+            text = f"Preview not available for this {ext.upper() if ext else 'file'}.\nUse the Download button to open it."
+
+        return PlainTextResponse(content=text)
+
+    except Exception as e:
+        logger.exception(f"[documents/preview] Failed: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Could not load document preview.",
+        )

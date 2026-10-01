@@ -1,0 +1,16 @@
+            # ── Registered agents may close the reply themselves once the model is done ──
+            # Agent.additional_properties["finalize_reply"]: async () -> (markdown to append, document payloads).
+            # Used by the Project Risk Assessment agent to append its results table exactly as computed and to add
+            # its Smart Base file; the text is streamed and persisted with the reply, the files become documents.
+            _finalize_reply = (getattr(agent_instance, "additional_properties", None) or {}).get("finalize_reply")
+            if callable(_finalize_reply):
+                try:
+                    _appendix, _payloads = await _finalize_reply()
+                    for _payload in _payloads or []:
+                        self._maybe_extract_document(_payload, generated_documents)
+                    if _appendix:
+                        _chunk = ("\n\n" if streamed_message.strip() else "") + _appendix
+                        streamed_message += _chunk
+                        yield {"type": "message.delta", "content": _chunk}
+                except Exception:
+                    logger.exception("[MAF] finalize_reply failed")

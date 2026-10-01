@@ -1,0 +1,389 @@
+function DocumentInlineBlock({ meta, isDarkTheme, isMobile, onSendMail, onRegenerate }) {
+  const { filename, format, blob_filename, title } = meta || {};
+  const [content, setContent] = useState(null); // null=loading, string=markdown, object=structured
+  const [editContent, setEditContent] = useState("");
+  const [isEditing, setIsEditing] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [saveMsg, setSaveMsg] = useState(null); // "Saved" feedback
+  const textareaRef = useRef(null);
+
+  const lsKey = blob_filename ? `doc_edit_${blob_filename}` : null;
+
+  // Load preview — check localStorage for saved edits first
+  useEffect(() => {
+    if (!blob_filename) { setContent(""); return; }
+
+    // Check if user has a saved edit for this document
+    const savedEdit = lsKey ? localStorage.getItem(lsKey) : null;
+
+    fetch(
+      `${baseUrl}/chat/documents/${encodeURIComponent(blob_filename)}/preview`,
+      { credentials: "include" },
+    )
+      .then((r) => (r.ok ? r.text() : Promise.reject()))
+      .then((text) => {
+        try {
+          const parsed = JSON.parse(text);
+          if (parsed.__type__) {
+            setContent(parsed);
+            // xlsx/pptx: no text edit saved, use raw JSON
+            setEditContent(savedEdit || text);
+            return;
+          }
+        } catch { /* not JSON */ }
+        setContent(text);
+        // Restore saved edit if available, otherwise use fetched content
+        setEditContent(savedEdit || text);
+      })
+      .catch(() => { setContent(""); setEditContent(""); });
+  }, [blob_filename]);
+
+  // Save editContent to localStorage whenever it changes (debounced)
+  useEffect(() => {
+    if (!lsKey || !editContent || editContent === "") return;
+    const timer = setTimeout(() => {
+      localStorage.setItem(lsKey, editContent);
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [editContent, lsKey]);
+
+  // ✅ True in-browser download via backend proxy — avoids Azure Blob CORS
+  const handleDownload = async () => {
+    if (!blob_filename || downloading) return;
+    setDownloading(true);
+    try {
+      const streamUrl = `${baseUrl}/chat/documents/${encodeURIComponent(blob_filename)}/stream`;
+      const res = await fetch(streamUrl, { credentials: "include" });
+      if (!res.ok) throw new Error();
+      const blob = await res.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = objectUrl;
+      a.download = filename || blob_filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(objectUrl);
+    } catch {
+      /* silently fail */
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  const handleCopy = async () => {
+    await navigator.clipboard.writeText(editContent || content || "");
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const toggleEdit = () => {
+    setIsEditing((e) => !e);
+    if (!isEditing) setTimeout(() => textareaRef.current?.focus(), 40);
+  };
+
+  const border = isDarkTheme ? "#2a2a2a" : "#e5e7eb";
+  const textColor = isDarkTheme ? "#e5e7eb" : "#111827";
+  const subColor = isDarkTheme ? "#6b7280" : "#9ca3af";
+  const toolbarBg = isDarkTheme ? "#141414" : "#f9fafb";
+  const blockBg = isDarkTheme ? "#0f0f0f" : "#ffffff";
+
+  // Download-only documents (the backend preview says so, e.g. a macro-enabled Smart Base workbook): the file name
+  // and the usual action buttons, no preview grid.
+  if (content && typeof content === "object" && content.__type__ === "download_only") {
+    const name = filename || title || blob_filename || "Download";
+    return (
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: "0.75rem",
+          border: `1px solid ${border}`,
+          borderRadius: "0.75rem",
+          marginTop: "0.75rem",
+          padding: "0.625rem 0.875rem",
+          backgroundColor: toolbarBg,
+          maxWidth: "100%",
+        }}
+      >
+        <FileTypeIcon name={name} size={32} />
+        <div style={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1 }}>
+          <span
+            title={name}
+            style={{
+              fontSize: "0.875rem",
+              fontWeight: 600,
+              color: textColor,
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {name}
+          </span>
+          <span style={{ fontSize: "0.75rem", color: subColor }}>{describeFile(name)}</span>
+        </div>
+        {onRegenerate && (
+          <button onClick={onRegenerate} title="Regenerate" style={iconBtn(isDarkTheme)}>
+            <IconRegenerate />
+          </button>
+        )}
+        {onSendMail && (
+          <button onClick={onSendMail} title="Send Mail" style={iconBtn(isDarkTheme)}>
+            <IconMail />
+          </button>
+        )}
+        <button
+          onClick={handleDownload}
+          disabled={downloading}
+          title="Download"
+          style={iconBtn(isDarkTheme, false, downloading)}
+        >
+          <IconDownload />
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      {fullscreen && (
+        <FullscreenViewer
+          meta={meta}
+          content={content}
+          editContent={editContent}
+          isEditing={isEditing}
+          isDarkTheme={isDarkTheme}
+          onClose={() => {
+            setFullscreen(false);
+            window.dispatchEvent(new CustomEvent("restoreSidebars"));
+          }}
+          onEditChange={setEditContent}
+          onToggleEdit={toggleEdit}
+          onSendMail={onSendMail}
+          onRegenerate={onRegenerate}
+        />
+      )}
+
+      <div
+        style={{
+          border: `1px solid ${border}`,
+          borderRadius: "0.75rem",
+          overflow: (format === "pptx" || format === "xlsx") ? "visible" : "hidden",
+          marginTop: "0.75rem",
+          backgroundColor: blockBg,
+          maxWidth: "100%",
+        }}
+      >
+        {/* ── Toolbar (matches ChatGPT layout) ── */}
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            padding: "0.5rem 0.875rem",
+            borderBottom: `1px solid ${border}`,
+            backgroundColor: toolbarBg,
+            gap: "0.25rem",
+          }}
+        >
+          {/* Edit button — only for docx, not xlsx/pptx */}
+          {format !== "xlsx" && format !== "pptx" && (
+            <button
+              onClick={toggleEdit}
+              title="Edit document"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "0.35rem",
+                padding: "0.3rem 0.6rem",
+                borderRadius: "0.375rem",
+                border: "none",
+                background: isEditing
+                  ? isDarkTheme
+                    ? "#374151"
+                    : "#e5e7eb"
+                  : "transparent",
+                color: isEditing
+                  ? isDarkTheme
+                    ? "#60a5fa"
+                    : "#2563eb"
+                  : isDarkTheme
+                    ? "#9ca3af"
+                    : "#6b7280",
+                cursor: "pointer",
+                fontSize: "0.8rem",
+                fontWeight: 500,
+                transition: "all 0.12s",
+              }}
+            >
+              <IconEdit />
+              <span>Edit</span>
+            </button>
+          )}
+
+          <div style={{ flex: 1 }} />
+
+          {/* Saved indicator — shows when edit is persisted */}
+          {isEditing && lsKey && localStorage.getItem(lsKey) && (
+            <span style={{
+              fontSize: "0.7rem",
+              color: isDarkTheme ? "#4ade80" : "#16a34a",
+              marginRight: "0.25rem",
+            }}>
+              ✓ Draft saved
+            </span>
+          )}
+
+          {/* Reset to original — only visible in edit mode */}
+          {isEditing && lsKey && (
+            <button
+              onClick={() => {
+                localStorage.removeItem(lsKey);
+                // Re-fetch original from blob
+                fetch(`${baseUrl}/chat/documents/${encodeURIComponent(blob_filename)}/preview`, { credentials: "include" })
+                  .then(r => r.ok ? r.text() : Promise.reject())
+                  .then(text => { setEditContent(text); setContent(typeof JSON.parse(text) === "object" ? JSON.parse(text) : text); })
+                  .catch(() => { });
+              }}
+              title="Reset to original"
+              style={{
+                ...iconBtn(isDarkTheme),
+                fontSize: "0.7rem",
+                width: "auto",
+                padding: "0.2rem 0.45rem",
+                color: isDarkTheme ? "#f87171" : "#dc2626",
+              }}
+            >
+              Reset
+            </button>
+          )}
+
+          <button
+            onClick={handleCopy}
+            title={copied ? "Copied!" : "Copy content"}
+            style={iconBtn(isDarkTheme, copied)}
+          >
+            {copied ? <IconCheck /> : <IconCopy />}
+          </button>
+
+          {onRegenerate && (
+            <button
+              onClick={onRegenerate}
+              title="Regenerate"
+              style={iconBtn(isDarkTheme)}
+            >
+              <IconRegenerate />
+            </button>
+          )}
+
+          {onSendMail && (
+            <button
+              onClick={onSendMail}
+              title="Send Mail"
+              style={iconBtn(isDarkTheme)}
+            >
+              <IconMail />
+            </button>
+          )}
+
+          <button
+            onClick={handleDownload}
+            disabled={downloading}
+            title="Download"
+            style={iconBtn(isDarkTheme, false, downloading)}
+          >
+            <IconDownload />
+          </button>
+
+          <button
+            onClick={() => {
+              setFullscreen(true);
+              // Collapse sidebars so fullscreen takes the whole screen
+              window.dispatchEvent(new CustomEvent("collapseSidebars"));
+            }}
+            title="Open fullscreen"
+            style={iconBtn(isDarkTheme)}
+          >
+            <IconExpand />
+          </button>
+        </div>
+
+        {/* ── Content area ── */}
+        <div
+          style={{
+            padding: isMobile ? "0.875rem" : "1rem 1.5rem",
+            // PPT/XLSX manage their own height via 16:9 ratio — no scroll cap needed
+            maxHeight: (format === "pptx" || format === "xlsx") ? "none" : "420px",
+            overflowY: (format === "pptx" || format === "xlsx") ? "visible" : "auto",
+          }}
+        >
+          {content === null ? (
+            <div
+              style={{
+                color: subColor,
+                fontSize: "0.82rem",
+                padding: "1rem 0",
+              }}
+            >
+              Loading preview…
+            </div>
+          ) : isEditing ? (
+            <>
+              <div
+                style={{
+                  fontSize: "0.7rem",
+                  color: subColor,
+                  marginBottom: "0.375rem",
+                }}
+              >
+                Editing raw content
+              </div>
+              <textarea
+                ref={textareaRef}
+                value={editContent}
+                onChange={(e) => setEditContent(e.target.value)}
+                style={{
+                  width: "100%",
+                  minHeight: "280px",
+                  background: "transparent",
+                  border: "none",
+                  outline: "none",
+                  resize: "vertical",
+                  color: textColor,
+                  fontSize: isMobile ? "0.82rem" : "0.875rem",
+                  lineHeight: 1.75,
+                  fontFamily: "ui-monospace, 'Courier New', monospace",
+                  boxSizing: "border-box",
+                }}
+              />
+            </>
+          ) : content &&
+            typeof content === "object" &&
+            content.__type__ === "xlsx" ? (
+            <ExcelPreview data={content} isDarkTheme={isDarkTheme} />
+          ) : content &&
+            typeof content === "object" &&
+            content.__type__ === "pptx" ? (
+            <PptPreview data={content} isDarkTheme={isDarkTheme} />
+          ) : (editContent || content) && (editContent || content).trim() ? (
+            <MarkdownRenderer isDark={isDarkTheme} isStreaming={false}>
+              {editContent || content}
+            </MarkdownRenderer>
+          ) : (
+            <span
+              style={{
+                color: subColor,
+                fontStyle: "italic",
+                fontSize: "0.875rem",
+              }}
+            >
+              Preview not available — use Download to open the file.
+            </span>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
