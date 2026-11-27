@@ -3,3 +3,54 @@ https://claude.com/cai/oauth/authorize?code=true&client_id=9d1c250a-e61b-44d9-88
 
 
 NWJXqkhkEoxYS1Zp12mYb5T3rYgx7ee7c0ggutQfEj8b7dsF#Bs-AGeG6X5Ycu46bvxqpp0L_Mgltmzh6haIhBVSw_NM
+
+
+Al Disruption Recovery & Asset Response Orchestrator
+
+Problem Statement
+
+When a storm closes a runway, a signal fails on a rail corridor, or a critical asset breaks down, operational data is scattered across airline, airport, rail, and maintenance teams. Operators juggle crews, assets, and rebooking by hand, while travelers get inconsistent information and crowd help desks. The delay between detecting a failure, understanding its cascading impact, and coordinating recovery drives up cost and passenger frustration.
+
+Challenge
+
+Build a multi-agent Al platform that detects disruptions, simulates downstream impact, proposes recovery plans, triages the underlying infrastructure failure, and keeps affected travelers informed. The system should explain the trade-offs behind each plan, adapt as new information arrives, and let human controllers approve or override critical decisions.
+
+Expected Capabilities
+
+Disruption detection from weather, flight/train status, and asset-health feeds
+
+Cascading impact analysis (missed connections, crew duty-time limits, priority passengers)
+
+Recovery plan generation for rebooking, rerouting, and alternate modes under cost, inventory, and transit-rule constraints Infrastructure fault triage, automated work-order creation, and repair-window estimation
+
+Proactive, personalized traveler notifications and self-service rebooking
+
+Dynamic re-planning as conditions change
+
+-Trade-off explanations and confidence scores for each recommendation
+
+Operations controller-in-the-loop approval workflow
+
+Minimum Scope -must work in the demo
+
+1.Detect a disruption from a simulated feed (weather or asset-health event)
+
+2.Show the impacted flights/trains, passengers, and crew
+
+3.Generate at least two recovery options with trade-offs and confidence scores
+
+4.Controller approval screen, followed by notifications to affected travelers
+
+Bonus-optional
+
+Multilingual voice agent for kiosk or phone-based rebooking
+
+Vision agent that estimates queue and crowd density from camera feeds to reroute passengers
+
+Automated work-order creation with a repair-window estimate
+
+Suggested Data
+
+A mock schedule of 50-100 flights/trains with passenger bookings and crew rosters, a public weather API, and a simulated
+
+asset-health event stream.
